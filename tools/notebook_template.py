@@ -33,11 +33,11 @@ TEMPLATE = {
     # M2P-M1: the fleet's uv isolated-environment mechanism (ast-audio-classification-pipeline / bioclip2-biodiversity-pipeline;
     # generator /2.1 as in florence2-vision-language-pipeline 9c4e95a and gliner-ner-pipeline fe3d5ba): managed CPython, a size-
     # and SHA-256-verified uv wheel, and a lock compiled from `pins_file` (the pyproject pins plus scipy==1.18.1) with
-    # `uv pip compile tutorials/requirements-colab.in -c <versions of florence2-vision-language-pipeline's T4-passed
-    # tutorials/requirements-colab.lock.txt @ 9c4e95a, plus grounding-dino-detection-pipeline's T4-passed scipy==1.18.1>
-    # --python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes --only-binary :all:
-    # -o tutorials/requirements-colab.lock.txt`: florence2's packages at the same versions and hashes minus pyarrow, plus
-    # scipy (48 packages). scipy is required at model construction: transformers 4.57.6 builds Mask2FormerLoss in
+    # `uv pip compile tutorials/requirements-colab.in -c <this repository's previous lock versions, without transformers,
+    # huggingface-hub and tokenizers> --python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes
+    # --only-binary :all: -o tutorials/requirements-colab.lock.txt` (transformers 5.20.2 recompile; the previous lock,
+    # 48 packages, was florence2-vision-language-pipeline's T4-passed lock @ 9c4e95a minus pyarrow plus
+    # grounding-dino-detection-pipeline's scipy==1.18.1). scipy is required at model construction: transformers builds Mask2FormerLoss in
     # Mask2FormerForUniversalSegmentation.__init__ and it calls requires_backends(['scipy']) (Colab T4 run of fe62ef4 failed
     # there). The pins file keeps pyproject.toml, and so the E2E notebook's inline PINS, unchanged.
     "pins_file": "tutorials/requirements-colab.in",
