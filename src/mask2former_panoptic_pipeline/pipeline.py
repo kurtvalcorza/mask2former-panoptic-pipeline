@@ -78,8 +78,9 @@ MAX_BATCH_SIZE = 8
 #    multiplies them by head_dim ** -0.5. The rounding differs (mask logits up to 2.7e-4 apart on CPU) and
 #    fine-tuning amplifies it (loss up to 0.012 apart after 4 steps). On 5.x the backbone therefore runs
 #    SWIN_EAGER_457_ATTENTION, the same eager attention in the 4.57.6 order; on CPU the eval logits and the
-#    fine-tuning losses are then bit-equal to 4.57.6. The name is registered in AttentionMaskInterface too:
-#    5.x passes no mask to an attention name it does not find there.
+#    fine-tuning losses are then bit-equal to 4.57.6. The name is also registered in AttentionMaskInterface,
+#    as a precaution: 5.20.2's Swin hands its window mask to the attention function directly and never looks
+#    there, but 5.x models that build their mask through transformers.masking_utils do.
 MODEL_ATTN_IMPLEMENTATION = "eager"
 SWIN_EAGER_457_ATTENTION = "mask2former_swin_eager_457"
 _PIL_BACKEND_FROM_MAJOR = 5

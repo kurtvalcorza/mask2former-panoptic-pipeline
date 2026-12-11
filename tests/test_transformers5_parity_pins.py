@@ -174,7 +174,8 @@ def test_the_registered_attention_is_4_57_6_order_eager(training):
 
 @needs_5
 def test_the_registered_attention_is_known_to_the_mask_interface():
-    # 5.x builds an attention mask only for names registered in AttentionMaskInterface (else None).
+    # Defensive: 5.20.2's Swin passes its window mask directly and never consults AttentionMaskInterface. A
+    # model that builds its mask through transformers.masking_utils would get none for an unregistered name.
     from transformers.masking_utils import AttentionMaskInterface, eager_mask
 
     pipeline_module.model_attn_implementation()
