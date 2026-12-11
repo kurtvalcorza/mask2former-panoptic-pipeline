@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -65,6 +66,75 @@ DEFAULT_BATCH_SIZE = 2
 DEFAULT_LEARNING_RATE = 1e-4
 DEFAULT_WEIGHT_DECAY = 0.05
 MAX_BATCH_SIZE = 8
+
+# transformers 4.57.6 -> 5.x compatibility. Three 5.x changes move this checkpoint's numbers, and both the
+# snapshot load and the artifact load pin the 4.57.6 behaviour back:
+# 1. Image processor: under 5.20.2 the auto loader returns the torchvision backend, whose pixel_values differ
+#    from 4.57.6's by up to 0.0175 (normalised units; eval class logits up to 0.54 apart on CPU).
+#    Mask2FormerImageProcessorPil, which backend="pil" selects, reproduces 4.57.6 exactly.
+# 2. Attention: the Mask2Former layers are eager in both versions, but the nested Swin backbone resolves to
+#    eager under 4.57.6 and to sdpa under 5.20.2.
+# 3. Attention arithmetic: 4.57.6's Swin divides the scores by sqrt(head_dim); 5.x's eager attention
+#    multiplies them by head_dim ** -0.5. The rounding differs (mask logits up to 2.7e-4 apart on CPU) and
+#    fine-tuning amplifies it (loss up to 0.012 apart after 4 steps). On 5.x the backbone therefore runs
+#    SWIN_EAGER_457_ATTENTION, the same eager attention in the 4.57.6 order; on CPU the eval logits and the
+#    fine-tuning losses are then bit-equal to 4.57.6. The name is registered in AttentionMaskInterface too:
+#    5.x passes no mask to an attention name it does not find there.
+MODEL_ATTN_IMPLEMENTATION = "eager"
+SWIN_EAGER_457_ATTENTION = "mask2former_swin_eager_457"
+_PIL_BACKEND_FROM_MAJOR = 5
+
+
+def _transformers_major() -> int:
+    import transformers
+
+    return int(transformers.__version__.split(".", 1)[0])
+
+
+def _swin_eager_457_attention(
+    module: Any,
+    query: Any,
+    key: Any,
+    value: Any,
+    attention_mask: Any,
+    scaling: float | None = None,
+    dropout: float = 0.0,
+    **kwargs: Any,
+) -> tuple[Any, Any]:
+    """Swin eager attention in 4.57.6's order: divide the scores by sqrt(head_dim); 5.x's signature."""
+    import torch
+
+    weights = torch.matmul(query, key.transpose(-1, -2)) / math.sqrt(query.size(-1))
+    if attention_mask is not None:
+        weights = weights + attention_mask
+    weights = torch.nn.functional.softmax(weights, dim=-1)
+    weights = torch.nn.functional.dropout(weights, p=dropout, training=module.training)
+    return torch.matmul(weights, value).transpose(1, 2).contiguous(), weights
+
+
+def model_attn_implementation() -> str | dict[str, str]:
+    """The attention every load selects: "eager"; on 5.x the Swin backbone gets the 4.57.6-order eager."""
+    if _transformers_major() < _PIL_BACKEND_FROM_MAJOR:
+        return MODEL_ATTN_IMPLEMENTATION
+    from transformers import AttentionInterface
+    from transformers.masking_utils import AttentionMaskInterface, eager_mask
+
+    AttentionInterface.register(SWIN_EAGER_457_ATTENTION, _swin_eager_457_attention)
+    AttentionMaskInterface.register(SWIN_EAGER_457_ATTENTION, eager_mask)
+    return {"": MODEL_ATTN_IMPLEMENTATION, "backbone_config": SWIN_EAGER_457_ATTENTION}
+
+
+def load_image_processor(location: str | Path, **common: Any) -> Any:
+    """Load the image processor on the PIL backend, as 4.57.6 did; refuse any other backend."""
+    from transformers import AutoImageProcessor
+
+    if _transformers_major() < _PIL_BACKEND_FROM_MAJOR:
+        return AutoImageProcessor.from_pretrained(location, **common)
+    processor = AutoImageProcessor.from_pretrained(location, backend="pil", **common)
+    name = type(processor).__name__
+    if name != "Mask2FormerImageProcessorPil":
+        raise RuntimeError(f"expected Mask2FormerImageProcessorPil (the PIL backend 4.57.6 used), got {name}")
+    return processor
 
 
 def _sha256(path: Path) -> str:
@@ -615,12 +685,10 @@ class Mask2FormerPanopticPipeline:
             )
         # Refuse invalid snapshots before importing model libraries.
         import torch
-        from transformers import AutoImageProcessor, Mask2FormerForUniversalSegmentation
+        from transformers import Mask2FormerForUniversalSegmentation
 
         resolved_device = device or ("cuda:0" if torch.cuda.is_available() else "cpu")
-        processor = AutoImageProcessor.from_pretrained(
-            source, revision=MODEL_REVISION, trust_remote_code=False, **kwargs
-        )
+        processor = load_image_processor(source, revision=MODEL_REVISION, trust_remote_code=False, **kwargs)
         head: dict[str, Any] = {"train_num_points": train_num_points}
         if class_names is not None:
             head.update(
@@ -636,6 +704,7 @@ class Mask2FormerPanopticPipeline:
             trust_remote_code=False,
             dtype=torch.float32,
             output_loading_info=True,
+            attn_implementation=model_attn_implementation(),
             **head,
             **kwargs,
         )
@@ -930,12 +999,16 @@ class Mask2FormerPanopticPipeline:
         names = list(manifest["class_names"])
         stuff = frozenset(names.index(name) for name in manifest.get("stuff_names", []))
         import torch
-        from transformers import AutoImageProcessor, Mask2FormerForUniversalSegmentation
+        from transformers import Mask2FormerForUniversalSegmentation
 
         resolved_device = device or ("cuda:0" if torch.cuda.is_available() else "cpu")
-        processor = AutoImageProcessor.from_pretrained(root, trust_remote_code=False, local_files_only=True)
+        processor = load_image_processor(root, trust_remote_code=False, local_files_only=True)
         model = Mask2FormerForUniversalSegmentation.from_pretrained(
-            root, trust_remote_code=False, local_files_only=True, dtype=torch.float32
+            root,
+            trust_remote_code=False,
+            local_files_only=True,
+            dtype=torch.float32,
+            attn_implementation=model_attn_implementation(),
         )
         loaded = [model.config.id2label[i] for i in range(len(model.config.id2label))]
         if loaded != names:
