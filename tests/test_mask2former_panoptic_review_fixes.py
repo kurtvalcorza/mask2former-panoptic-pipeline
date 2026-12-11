@@ -122,7 +122,7 @@ def test_exactly_two_leading_kernel_cells_and_a_carried_lock_matching_the_reposi
     build = _load_tool("build_notebook")
     template = _load_tool("notebook_template").TEMPLATE
     build.check_lock(build._pins(ROOT, template), lock)  # every pin at its version, every entry hashed
-    assert len(build.lock_packages(lock)) == 48
+    assert len(build.lock_packages(lock)) == 61
     md = _markdown()
     assert "Restart the runtime" not in md and "installs the pinned dependencies" not in md
 
